@@ -126,6 +126,18 @@ class Kinds(unittest.TestCase):
         self.assertEqual(cta.KINDS["closure"][:2], ("closure", "closure.mp4"))
         self.assertEqual(cta.KINDS["cta"][:2], ("cta", "cta.mp4"))
 
+    def test_closure_falls_back_to_the_shared_clip_unless_the_project_has_its_own(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        shared = tmp / "shared_closure.mp4"
+        shared.write_bytes(b"x")
+        own_dir = tmp / "proj" / "closure"
+        with mock.patch.object(cta.projects, "project_dir", return_value=tmp / "proj"),                 mock.patch.dict(cta.SHARED, {"closure": shared}):
+            self.assertEqual(cta.clip_path("p", "closure"), shared)
+            own_dir.mkdir(parents=True)
+            (own_dir / "closure.mp4").write_bytes(b"y")
+            self.assertEqual(cta.clip_path("p", "closure"), own_dir / "closure.mp4")
+
 
 if __name__ == "__main__":
     unittest.main()

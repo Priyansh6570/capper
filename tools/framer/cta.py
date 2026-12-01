@@ -77,14 +77,16 @@ def cta_dir(slug: str, kind: str = "cta") -> Path:
 
 
 SHARED_CTA = ROOT / "assets" / "cta" / CTA_FILE   # the one clip every project can use (tools/common_cta.py)
+SHARED_CLOSURE = ROOT / "assets" / "closure" / CLOSURE_FILE   # same for the closure (tools/common_closure.py)
+SHARED = {"cta": SHARED_CTA, "closure": SHARED_CLOSURE}
 
 
 def clip_path(slug: str, kind: str = "cta") -> Path:
-    """The project's own clip; for the call-to-action, the shared clip when the project has none."""
+    """The project's own clip; the shared clip (call-to-action or closure) when the project has none."""
     folder, name, _ = KINDS[kind]
     own = projects.project_dir(slug) / folder / name
-    if kind == "cta" and not own.is_file() and SHARED_CTA.is_file():
-        return SHARED_CTA
+    if not own.is_file() and SHARED[kind].is_file():
+        return SHARED[kind]
     return own
 
 

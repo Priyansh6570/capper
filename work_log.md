@@ -616,3 +616,16 @@ Run: `.venv\Scripts\python.exe -m unittest discover -s tests -t .`
 
 ## 2026-12-01 - Download button on merged videos
 - tools/framer/static/js/app.js: mergedCardHtml now has a Download link (same file as the player, `download` attribute) next to Queue for YouTube. Frontend only; hard-refresh the page to see it.
+
+## 2026-12-01 - Closure video: approved 5-line script + auto title cards
+- tools/framer/cta.py: DEFAULT_CLOSURE_SCRIPT is the new 5-line script ({series}, {last_chapter} = newest chapter not "not_started"); new last_chapter(), closure_cards() (1920x1080 cards, CTA look) used when closure/frames is empty.
+- My Disciples: old 9-line closure backed up to G:\...\closure_old\; new closure/script.txt generated, closure.mp4 built (29.4s, 1080p). The merge "Add closure video" checkbox already existed and is off by default.
+- D: ran out of space mid-edit once (cta.py was truncated, restored from git); free space before big runs.
+
+## 2026-12-01 - Common closure video (animated, shared) - replaces my earlier plain-card attempt
+- New tools/common_closure.py (reuses tools/common_cta.py helpers, which is untouched): 5 voiced lines (assets/closure/audio/, Chatterbox default voice, "this series" wording), 5 infographic scenes (chapter path + flag + ALL CAUGHT UP stamp, new chapter->recap->video->you loop, heart/confetti THANK YOU, typed comment box + bubbles, logo outro), CTA look, logo, mascots, SFX. Output assets/closure/closure.mp4 (28.7s, 1080p) + closure.json. Rebuild: `python tools/common_closure.py` (`--voice` re-voices, `--preview`, `--still <sec>`).
+- tools/framer/cta.py: clip_path() falls back to the shared closure (SHARED_CLOSURE) like the CTA; a project with its own closure/closure.mp4 (My Disciples, restored from closure_old) keeps it. Merge toggle "Add closure video" (off by default) therefore works for every project.
+- My Disciples original closure (9 lines, hand-made frames) restored from the backup; closure_old/ folder left in place, safe to delete.
+
+## 2026-12-01 - Closure video revision
+- tools/common_closure.py: narration normalised up and SFX/pad reduced+ducked harder; scene 1 is now a progress ring (0->100%) turning into a check + ALL CAUGHT UP stamp; no chibi characters (mascot() is a no-op, outro without mascots); THANK YOU / subtitle spacing fixed. Re-rendered assets/closure/closure.mp4.
