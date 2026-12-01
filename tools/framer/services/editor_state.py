@@ -59,7 +59,8 @@ def state_from_narration(chapter_id: str) -> dict | None:
         "chapter_id": chapter_id,
         "saved_at": narration["saved_at"],
         "lines": [{"text": block["narration"], "duration_s": block["duration_s"],
-                   "mode": block.get("mode", "sequence"), "pace": block.get("pace"), "frames": frames_of(block)}
+                   "mode": block.get("mode", "sequence"), "pace": block.get("pace"), "fx": block.get("fx"),
+                   "frames": frames_of(block)}
                   for block in narration["blocks"]],
     }
 
@@ -101,6 +102,7 @@ def _state_from_mapping(chapter_id: str) -> dict | None:
             "duration_s": ln.get("duration_s", 4),
             "mode": ln.get("mode", "sequence"),
             "pace": ln.get("pace"),
+            "fx": ln.get("fx"),
             "frames": [{"bbox": f["bbox"], "flip": f.get("flip", False),
                         "blur": f.get("blur_regions", [])} for f in ln.get("frames", [])],
         } for ln in mapping["lines"]],

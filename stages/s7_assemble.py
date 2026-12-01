@@ -57,6 +57,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+import fx
 from config import ROOT, chapter_output_dir, chapter_work_dir, NO_CONSOLE
 from manifest import Manifest, Panel
 from atomic_io import read_json_with_backup_fallback
@@ -694,7 +695,8 @@ def _build_filtergraph(items: list[dict], music_in: int | None, total: float,
                        bg_dim: float = 0.85, out_size: tuple[int, int] = (W, H), blur_bg: bool = False,
                        back_in: int | None = None, wm_in: int | None = None,
                        narration_vol: float = NARRATION_VOL, music_vol: float = MUSIC_VOL,
-                       balanced: bool = False) -> tuple[list[str], str, str | None]:
+                       balanced: bool = False, fx_items: list[dict] | None = None
+                       ) -> tuple[list[str], str, str | None]:
     """Build the ffmpeg filter_complex graphs for the video transition chain + audio
     mix. Image inputs are 0..n-1; narration audio inputs follow; the video
     background (if any) is at index `bg_in`; music (if any) is at index
@@ -801,9 +803,83 @@ def _build_filtergraph(items: list[dict], music_in: int | None, total: float,
             a_in += 1
     audio, alabel = _audio_filters(narration, music_in, narration_vol, music_vol, balanced, total)
     rest += audio
+    if fx_items:
+        fx_video, vlabel, fx_audio, alabel = _fx_filters(vlabel, alabel, fx_items, out_size)
+        rest += fx_video + fx_audio
 
     graphs = [video, rest] if zoom else [video + rest]
     return [";".join(graph) for graph in graphs if graph], vlabel, alabel
+
+
+def _filter_path(path) -> str:
+    """A file path as the `movie` filter wants it inside single quotes (forward slashes, the drive colon escaped).
+    `movie` reads the effect's clip only when the blend asks for a frame: as a normal input it was decoded at once
+    and every frame of every effect waited in memory, at full size, until the video reached it."""
+    return Path(path).resolve().as_posix().replace(":", "\\:")
+
+
+FX_SHAKE_ZOOM = 1.05      # the picture is enlarged this much while it shakes, so the moving edges never show
+
+
+def _fx_filters(vlabel: str, alabel: str | None, fx_items: list[dict], out_size: tuple[int, int]
+                ) -> tuple[list[str], str, list[str], str | None]:
+    """The scene effects (fx.py) on top of the finished picture and sound. Each effect cuts the video into
+    before / during / after, works on the "during" seconds only and joins the three again with `concat`, so the rest
+    of the video is not touched or slowed (an overlay of a short clip over the whole video would hold every frame
+    before the clip back in memory). The picture is lit with a `screen` blend of the effect's clip (light on black), the
+    camera shake is a zoomed crop that moves, and each sound is cut, faded, delayed onto the timeline and mixed in.
+    Returns (video filters, video label, audio filters, audio label)."""
+    out_w, out_h = out_size
+    video: list[str] = []
+    audio: list[str] = []
+    scale = out_w / 1920.0
+
+    def around(source: str, name: str, start: float, end: float, middle: list[str]) -> str:
+        """`middle` (filters, ending on the label `[<name>m]`) applied to the seconds start..end of `source`."""
+        video.extend([
+            f"{source}split=3[{name}a][{name}b][{name}c]",
+            f"[{name}a]trim=end={start:.3f},setpts=PTS-STARTPTS[{name}pa]",
+            f"[{name}b]trim=start={start:.3f}:end={end:.3f},setpts=PTS-STARTPTS" + middle[0],
+            *middle[1:],
+            f"[{name}c]trim=start={end:.3f},setpts=PTS-STARTPTS[{name}pc]",
+            f"[{name}pa][{name}m][{name}pc]concat=n=3:v=1:a=0[{name}o]"])
+        return f"[{name}o]"
+
+    for i, item in enumerate(fx_items):
+        event, spec = item["event"], item["event"].spec
+        start, seconds = event.start, event.seconds
+        if item["visual"] is not None:
+            fade_in, fade_out = spec.fade
+            fades = (f",fade=t=in:st=0:d={fade_in:.2f}" if fade_in else "") + \
+                    (f",fade=t=out:st={max(0.0, seconds - fade_out):.2f}:d={fade_out:.2f}" if fade_out else "")
+            vlabel = around(vlabel, f"fx{i}", start, start + seconds, [
+                f",format=gbrp[fx{i}s]",
+                f"movie='{_filter_path(item['visual'])}',trim=duration={seconds:.3f},setpts=PTS-STARTPTS,fps={FPS},"
+                f"scale={out_w}:{out_h}:flags=bilinear,format=gbrp{fades}[fx{i}v]",
+                f"[fx{i}s][fx{i}v]blend=all_mode=screen:all_opacity={item['opacity']:.3f}:shortest=1,"
+                f"format=yuv420p[fx{i}m]"])
+        if event.shake > 0:
+            big_w, big_h = int(out_w * FX_SHAKE_ZOOM) // 2 * 2, int(out_h * FX_SHAKE_ZOOM) // 2 * 2
+            vlabel = around(vlabel, f"fk{i}", start, start + event.shake, [
+                f",scale={big_w}:{big_h}:flags=bilinear,"
+                f"crop={out_w}:{out_h}:x='(in_w-out_w)/2+{18 * scale:.1f}*sin(t*62)*exp(-t*4.5)':"
+                f"y='(in_h-out_h)/2+{12 * scale:.1f}*cos(t*55)*exp(-t*4.5)'[fk{i}m]"])
+    sound_labels = []
+    for i, item in enumerate(fx_items):
+        for j, (sound, index) in enumerate(zip(item["event"].sounds, item["sound_ins"])):
+            fade_in, fade_out = (0.4, 0.6) if sound.loop else (0.01, 0.4)
+            label = f"[fxa{i}_{j}]"
+            audio.append(f"[{index}:a]aresample={AUDIO_SR},aformat=channel_layouts=stereo,"
+                         f"atrim=duration={sound.seconds:.3f},asetpts=PTS-STARTPTS,"
+                         f"afade=t=in:st=0:d={fade_in},afade=t=out:st={max(0.0, sound.seconds - fade_out):.3f}:d={fade_out},"
+                         f"volume={sound.gain:.3f},adelay={max(0, int(round(sound.at * 1000)))}:all=1{label}")
+            sound_labels.append(label)
+    if sound_labels:
+        parts = ([alabel] if alabel else []) + sound_labels
+        audio.append("".join(parts) + f"amix=inputs={len(parts)}:normalize=0:duration={'first' if alabel else 'longest'},"
+                     f"alimiter=limit=0.95[afx]")
+        alabel = "[afx]"
+    return video, vlabel, audio, alabel
 
 
 LOUDNORM = f"loudnorm=I=-16:TP=-1.5:LRA=11,aresample={AUDIO_SR}"   # loudnorm resamples to 192 kHz
@@ -866,7 +942,7 @@ def _build_cmd(ffmpeg: str, items: list[dict], music_path: Path | None,
                zoom: float | None = None, video_bg: Path | None = None,
                bg_dim: float = 0.85, wm_layer: Path | None = None,
                narration_vol: float = NARRATION_VOL, music_vol: float = MUSIC_VOL,
-               balanced: bool = False, music_seek: float = 0.0) -> list[str]:
+               balanced: bool = False, music_seek: float = 0.0, events: list | None = None) -> list[str]:
     cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-stats"]
     # Image inputs: one frame each, repeated to its duration by the filtergraph.
     for it in items:
@@ -899,9 +975,20 @@ def _build_cmd(ffmpeg: str, items: list[dict], music_path: Path | None,
         music_in = next_in
         cmd += ["-stream_loop", "-1"] + (["-ss", f"{music_seek:.3f}"] if music_seek > 0 else []) + ["-i", str(music_path)]
 
+    fx_items = []
+    if music_in is not None:
+        next_in = music_in + 1
+    for event, visual, opacity in events or []:
+        entry = {"event": event, "visual": visual, "sound_ins": [], "opacity": opacity}
+        for sound in event.sounds:
+            entry["sound_ins"].append(next_in)
+            cmd += (["-stream_loop", "-1"] if sound.loop else []) + ["-i", str(sound.file)]
+            next_in += 1
+        fx_items.append(entry)
+
     graphs, vlabel, alabel = _build_filtergraph(items, music_in, total, transition, crossfade,
                                                 zoom, bg_in, bg_dim, out_size, quality["blur_bg"],
-                                                back_in, wm_in, narration_vol, music_vol, balanced)
+                                                back_in, wm_in, narration_vol, music_vol, balanced, fx_items)
     # the graphs go through files: inline, a long chapter overflows Windows' command-line limit
     for k, graph in enumerate(graphs):
         script = Path(items[0]["still"]).with_name(f"filtergraph_{k}.txt")
@@ -983,13 +1070,13 @@ def _assemble_ffmpeg(items: list[dict], music_path: Path | None, total: float, o
                      zoom: float | None = None, video_bg: Path | None = None,
                      bg_dim: float = 0.85, wm_layer: Path | None = None,
                      narration_vol: float = NARRATION_VOL, music_vol: float = MUSIC_VOL,
-                     balanced: bool = False, music_seek: float = 0.0) -> str:
+                     balanced: bool = False, music_seek: float = 0.0, events: list | None = None) -> str:
     """Render with ffmpeg directly, logging exactly what is being run. Returns the codec used;
     raises if ffmpeg fails (there is no fallback renderer)."""
     ffmpeg = _require_ffmpeg()
     total_frames = int(round(total * FPS))
     cmd = _build_cmd(ffmpeg, items, music_path, total, out, quality, out_size, transition, crossfade,
-                     zoom, video_bg, bg_dim, wm_layer, narration_vol, music_vol, balanced, music_seek)
+                     zoom, video_bg, bg_dim, wm_layer, narration_vol, music_vol, balanced, music_seek, events)
     print(f"  ffmpeg: {ffmpeg}", flush=True)
     print(f"          {_ffmpeg_version(ffmpeg)}", flush=True)
     print(f"  encoder: libx264 (CPU), preset {X264_PRESET}, crf {quality['crf']}, "
@@ -1044,6 +1131,8 @@ class RenderPlan:
     balanced: bool = False       # narration and music mixed by share (see _audio_filters)
     music_name: str | None = None
     music_seek: float = 0.0      # seconds into the music track the render starts at (puts its drop on the peak line)
+    fx_tags: list[dict] | None = None   # {order, fx} of the lines tagged with a scene effect (fx.py); None = effects off
+    fx_settings: dict | None = None     # the project's effect settings
 
 
 MAX_PAD_PER_STILL = 0.8   # the most a still is held longer to reach a target length; the last one takes the rest
@@ -1088,7 +1177,8 @@ def beats_duration(chapter_id: str, beats: list[Panel]) -> float:
 
 def prepare_render(beats: list[Panel], mapping: dict[int, dict], settings: dict,
                    canvas: Canvas = LANDSCAPE, cover: bool = False,
-                   pick_music=None, music_share: float = 0.4, peak_order: int | None = None) -> RenderPlan:
+                   pick_music=None, music_share: float = 0.4, peak_order: int | None = None,
+                   effects: bool = True) -> RenderPlan:
     """With `cover` every frame fills the whole canvas, one at a time, with the watermark above it; the
     background is never visible, so it is not loaded.
 
@@ -1114,6 +1204,8 @@ def prepare_render(beats: list[Panel], mapping: dict[int, dict], settings: dict,
         if drop_s and peak_start is not None and drop_s > peak_start:
             music_seek = min(drop_s - peak_start, max(0.0, track_s - 5.0))
         narration_vol, music_vol, balanced = 1.0 - music_share, music_share, True
+    fx_tags = [{"order": order, "fx": info["fx"]} for order, info in mapping.items() if fx.normalize(info.get("fx"))] \
+        if effects else None
     wm_cfg = settings.get("watermark")
     print(f"  [debug] media_settings.json watermark cfg: {wm_cfg!r}")
     watermark = _build_watermark_layer(settings, canvas)
@@ -1141,7 +1233,36 @@ def prepare_render(beats: list[Panel], mapping: dict[int, dict], settings: dict,
 
     return RenderPlan(items, total, lines, canvas, canvas.output_size(quality["height"]), quality_name, quality,
                       transition, crossfade, zoom, music_path, narration_vol, music_vol, watermark, video_bg,
-                      bg_dim, background, cover, balanced, music_name, music_seek)
+                      bg_dim, background, cover, balanced, music_name, music_seek,
+                      fx_tags, settings.get("fx"))
+
+
+def _fx_events(plan: RenderPlan) -> list[tuple]:
+    """(event, picture clip or None, opacity) for the render's scene effects, timed on the plan's final timeline.
+    Never raises: a failure only means the video comes out without its effects."""
+    if not plan.fx_tags:
+        return []
+    try:
+        tagged = {t["order"]: t["fx"] for t in plan.fx_tags}
+        spans: dict[int, list[float]] = {}
+        for it in plan.items:
+            lo, hi = spans.setdefault(it["order"], [it["start"], it["start"]])
+            spans[it["order"]] = [min(lo, it["start"]), max(hi, it["start"] + it["dur"])]
+        lines = [{"order": order, "fx": tagged[order], "start": lo, "seconds": hi - lo - plan.crossfade}
+                 for order, (lo, hi) in spans.items() if order in tagged]
+        config = plan.fx_settings or {}
+        opacity = fx.settings_of({"fx": config})["opacity"]
+        from stages import fx_visuals
+        result = []
+        for event in fx.plan(lines, plan.total, config):
+            clip = fx_visuals.clip_path(event.kind, plan.canvas.w < plan.canvas.h) if event.spec.visual else None
+            if event.spec.visual and clip is None and not event.sounds:
+                continue
+            result.append((event, clip, min(1.0, event.spec.opacity * opacity)))
+        return result
+    except Exception as e:  # noqa: BLE001
+        print(f"  [fx] effects skipped: {type(e).__name__}: {e}")
+        return []
 
 
 def execute_render(plan: RenderPlan, out: Path) -> None:
@@ -1164,9 +1285,12 @@ def execute_render(plan: RenderPlan, out: Path) -> None:
               f"{' + video background' if plan.video_bg else ''}")
         t_pre = time.perf_counter() - t0
         print(f"  precompose took {t_pre:.1f}s ({len(plan.items) / max(t_pre, 0.001):.1f} stills/s)", flush=True)
+        events = _fx_events(plan)
+        if events:
+            print("  scene effects: " + ", ".join(f"{e.kind}@{e.start:.0f}s" for e, _, _ in events))
         codec = _assemble_ffmpeg(plan.items, plan.music_path, plan.total, out, plan.quality, plan.out_size,
                                  plan.transition, plan.crossfade, plan.zoom, plan.video_bg, plan.bg_dim, wm_layer,
-                                 plan.narration_vol, plan.music_vol, plan.balanced, plan.music_seek)
+                                 plan.narration_vol, plan.music_vol, plan.balanced, plan.music_seek, events)
     finally:
         shutil.rmtree(stills_dir, ignore_errors=True)
 

@@ -53,7 +53,7 @@ from publishing import telegram, worker  # noqa: E402
 from routes import register_blueprints  # noqa: E402
 from services.batching import resume_batches  # noqa: E402
 from services.common import scope_params  # noqa: E402
-from services import advisor  # noqa: E402
+from services import advisor, auto_backup  # noqa: E402
 from services.remote import CONTROLS  # noqa: E402
 from services.ports import resolve_port  # noqa: E402
 
@@ -105,6 +105,7 @@ def start_background() -> None:
     worker.start()
     telegram.start(CONTROLS)
     advisor.start()
+    auto_backup.start()
 
 
 def main() -> None:

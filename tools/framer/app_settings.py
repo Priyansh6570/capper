@@ -72,3 +72,12 @@ def model_cache() -> Path | None:
 
 def set_model_cache(folder: str) -> Path | None:
     return _set_folder("hf_home", folder)
+
+
+def auto_backup_enabled() -> bool:
+    """Whether finished chapters are backed up to Drive and cleared from this PC in the background (default on)."""
+    return bool(_read().get("auto_backup", True))
+
+
+def set_auto_backup(value: bool) -> None:
+    atomic_write_text(SETTINGS_FILE, json.dumps({**_read(), "auto_backup": bool(value)}, indent=2), backup=False)

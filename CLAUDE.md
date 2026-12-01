@@ -238,6 +238,37 @@ schedule); `/plan` shows it. `services/advisor.py` suggests the neediest project
 both Claude usage windows are under the project's batch limits. Card buttons act on `publishing/cards.json`
 (`services/cards.py`), so they survive a restart. None of this touches the manifest, the orchestrator or any stage.
 
+## Merge, auto backup, scene effects, tone commentary (added 2026-11-30; details in HANDOFF.md)
+
+**Merge** (`services/merging.py`, `routes/merge.py`): one pass, stream copy. Chapters whose size/codec/fps/audio differ from the
+biggest one are re-encoded one by one (h264_nvenc, 3 at a time; libx264 veryfast without a GPU) into `cache/merge_tmp`, then
+intro + 1s gap + chapters (+ CTA / closure) + gap + outro are joined with `-c copy`; the first chapter's audio fades in over 2s.
+The merge card's "Add intro & outro" toggle (default on, `&intro_outro=1`) builds them in, and such files carry `_io` in their name
+(no "Render final" needed; `branding.render_final` still serves older merges). Telegram's autopublish merges with `intro_outro=True`.
+`prepare_merge` returns a `MergePlan` (transcodes, fade, final cmd), `run_plan` runs it (a generator of log lines).
+
+**Auto backup** (`services/auto_backup.py`, started from `app.start_background`, `app_settings.auto_backup`, `/api/auto_backup`): every
+5 min it backs up ONLY script/mappings, frames and video of chapters whose video is rendered (never script-only chapters), then clears
+frames + video from the PC once verified in Drive. Skips chapters of a running batch/shorts batch/job, projects being merged and videos
+younger than 10 min. Merged videos, audio, pages, shorts frames, PDFs are left alone.
+
+**Scene effects** (`fx.py` vocabulary + planner, `stages/fx_visuals.py` procedural clips cached in `cache/fx/`, `tools/prepare_sfx.py`
+turns `effects/SFX` into `assets/fx/sfx/`): Claude tags each script block with an optional `fx` (rain, snow, thunder, explosion,
+sword_fight, fist_fight, embers, fog, qi_aura; phase two not built: underwater, sun_rays, petals). The tag travels block ->
+`editor_state` line -> batching export entry -> `frames.export` -> `mapping.json` line `fx` -> s7 (`prepare_render(effects=True)` reads it;
+`settings.fx` {enabled, sound, volume 0.5, opacity, disabled[]} arrives through `media_settings.json`). s7 `_fx_filters` cuts the video
+into before/during/after (`trim` + `concat`), blends only the middle with a `screen` blend of the effect clip (read by the `movie`
+filter) and, for thunder/explosion, a shake crop; sounds are mixed with `amix`. Never overlay a short clip over the whole video: ffmpeg
+then buffers every earlier frame (9-15 GB). Rules: max 5 s, ambient >= 55 s apart (~1/min), thunder/explosion >= 14 s, fights >= 32 s
+with 60% kept and 1-3 irregular hits, nothing in the first 8 s. Only newly written scripts carry tags; `tests/test_fx.py` covers it.
+
+**Tone commentary** (`tones.py`): each tone has a `commentary` text plus `COMMENTARY_RULE` (one own-voice line per 3-4 blocks,
+inside the block's word count, never new plot facts; comedic = roasts/puns/bleeped swearing, never real slurs).
+
+**Known operational trap**: on the 4 GB GPU, script-stage EasyOCR (`ocr.py`, one global lock) and the voice stage (Kokoro/Chatterbox)
+can fill VRAM and wedge a CUDA call (all script jobs then freeze at "Splitting the strip into panels"). Fix = restart the app; a CPU
+fallback for OCR when VRAM is low or a voice job runs is proposed but NOT built.
+
 ## Conventions
 
 - Make every stage write inspectable files; do not optimize them away into memory.

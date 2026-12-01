@@ -1,6 +1,7 @@
 """The call-to-action clip: its script and plan, the s9 stage's beats, and where a merge places it."""
 from __future__ import annotations
 
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -76,16 +77,17 @@ class MergePlacement(unittest.TestCase):
                 for n in chapters:
                     (folder / f"{n}.mp4").write_bytes(b"x")
                 plan = merging.prepare_merge("p", chapters, cta_after, closure)
-                listing = (folder / "_concat_list.txt").read_text(encoding="utf-8") if (folder / "_concat_list.txt").exists() else ""
+                listing = (plan.tmp / "join.txt").read_text(encoding="utf-8")
+                shutil.rmtree(plan.tmp, ignore_errors=True)
                 return plan, listing, normalize
 
     def test_clip_goes_right_after_the_chosen_chapter_and_the_merge_stays_a_copy(self):
         plan, listing, normalize = self.prepare([4, 5, 6], 5, [info(), info(), info(), info(duration=30)])
         order = [Path(row.split("'")[1]).name for row in listing.splitlines()]
         self.assertEqual(order, ["4.mp4", "5.mp4", "cta.mp4", "6.mp4"])
-        self.assertIn("-c", plan.cmd)
-        self.assertEqual(plan.cmd[plan.cmd.index("-c") + 1], "copy")
-        self.assertIn("_cta5_ch4-5-6.mp4", plan.out.name)
+        self.assertIn("-c", plan.final)
+        self.assertEqual(plan.final[plan.final.index("-c") + 1], "copy")
+        self.assertIn("_cta5_ch4to6.mp4", plan.out.name)
         normalize.assert_called_once()
 
     def test_after_the_last_chapter_puts_it_at_the_end(self):
@@ -106,13 +108,13 @@ class MergePlacement(unittest.TestCase):
         plan, listing, _ = self.prepare([4, 5], 5, [info(), info(), info(), info()], closure=True)
         order = [Path(row.split("'")[1]).name for row in listing.splitlines()]
         self.assertEqual(order, ["4.mp4", "5.mp4", "cta.mp4", "closure.mp4"])
-        self.assertIn("_cta5_closure_ch4-5.mp4", plan.out.name)
+        self.assertIn("_cta5_closure_ch4to5.mp4", plan.out.name)
 
     def test_closure_alone_is_the_last_clip(self):
         plan, listing, normalize = self.prepare([4, 5, 6], None, [info(), info(), info(), info()], closure=True)
         order = [Path(row.split("'")[1]).name for row in listing.splitlines()]
         self.assertEqual(order, ["4.mp4", "5.mp4", "6.mp4", "closure.mp4"])
-        self.assertIn("_closure_ch4-5-6.mp4", plan.out.name)
+        self.assertIn("_closure_ch4to6.mp4", plan.out.name)
         normalize.assert_called_once()
 
 

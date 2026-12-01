@@ -232,7 +232,7 @@ def jobs_with_eta() -> list[dict]:
         d = j.public()
         d["eta_s"] = j.eta_s(ahead_s)
         out.append(d)
-        ahead_s = (d["eta_s"] if j.status == "running" else
+        ahead_s = ((d["eta_s"] or 0.0) if j.status == "running" else   # a running script has no ETA yet: not None
                    (ahead_s + j.estimated_total_s()))
     return out
 
@@ -258,7 +258,10 @@ threading.Thread(target=_job_worker, daemon=True).start()
 
 # Hardware that must never serve two jobs at once, whether they come from the queue or from
 # a batch's lanes: each job holds the locks for the resources it uses while it runs.
-_HARDWARE = {name: threading.Lock() for name in ("claude", "audio", "video")}
+# Claude is the exception: it is a remote service, so as many jobs as the batch's script lane has workers may use it at once.
+CLAUDE_SLOTS = 3
+_HARDWARE = {"claude": threading.BoundedSemaphore(CLAUDE_SLOTS),
+             **{name: threading.Lock() for name in ("audio", "video")}}
 
 
 _HARDWARE_USED = {"script": ("claude",), "voice": ("audio",), "video": ("video",),

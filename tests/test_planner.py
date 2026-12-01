@@ -386,7 +386,7 @@ class MergeApproval(PlannerCase):
         self.slug = self.project("Merge Series", chapters=8, finished=range(1, 7), min_minutes=30)
         self.merged, self.queued = [], []
         for target, name, value in (
-            (autopublish, "merge_videos", lambda slug, numbers: self.merged.append(numbers) or "merged_x.mp4"),
+            (autopublish, "merge_videos", lambda slug, numbers, **kw: self.merged.append(numbers) or "merged_x.mp4"),
             (autopublish.enqueue, "full_video", lambda slug, name: self.queued.append(name)),
             (autopublish.threading, "Thread", ImmediateThread), (batching.threading, "Thread", ImmediateThread),
             (batching, "start_shorts", mock.Mock()),

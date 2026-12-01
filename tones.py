@@ -15,6 +15,12 @@ class Delivery(NamedTuple):
     speed: float
 
 
+# Own voice on top of the retelling, in the chapter's tone (every tone has its own `commentary`).
+COMMENTARY_RULE = ("Give the narration a personal voice: in roughly every third or fourth block, work in ONE short "
+                   "line of your own commentary - a reaction, opinion or aside about what just happened, not a "
+                   "retelling of it. It must never state a fact the panels do not show, never replace a plot beat, "
+                   "and never land in two blocks in a row or in a scene that needs to be played straight.")
+
 TONES = {
     "epic": {
         "label": "Epic",
@@ -22,6 +28,7 @@ TONES = {
                   "and cut short and hard on impact. Use elevated, concrete words (vow, ruin, reckoning) only "
                   "where the notes show high stakes, and plain wording elsewhere. Frame turning points as "
                   "moments that change the course of things. No jokes."),
+        "commentary": ("Epic commentary: now and then the narrator steps back and states what a moment means, as a legend being told: what this fight, vow or arrival will cost, change or be remembered for. Short, weighty, quotable; never a joke."),
         "delivery": Delivery(0.96),
     },
     "serious": {
@@ -30,6 +37,7 @@ TONES = {
                   "declarative sentences, no exclamation marks, no flourish. Let tension and feeling come "
                   "through what characters do and say, stated with restraint. Humour only when a character "
                   "plainly says something funny, and then deadpan."),
+        "commentary": ("Serious commentary: now and then a calm, dry observation on a character's choice, a hidden cost or an irony of the situation, like an analyst who has seen how such things end. Understated, never flippant."),
         "delivery": Delivery(0.98),
     },
     "dramatic": {
@@ -38,6 +46,7 @@ TONES = {
                   "moments of shock or pain, a longer sentence that lingers on a feeling, contrast between "
                   "what a character hoped and what came. Dwell on what they feel at the emotional peaks the "
                   "notes mark. Intense but not melodramatic: no stacked exclamation marks."),
+        "commentary": ("Dramatic commentary: now and then a heartfelt aside about what a character is really feeling or has lost, or a line that lets the viewer feel the stakes (\"and he had no idea it was the last time\"). Personal and emotional, one or two short sentences."),
         "delivery": Delivery(0.95),
     },
     "comedic": {
@@ -59,6 +68,7 @@ TONES = {
                   "those straight (calm or sad pace) and let the humour come back in the next light moment. "
                   "Jokes are always about the characters, the situation or the genre's clichés, never at the "
                   "plot's expense: every plot fact must stay accurate."),
+        "commentary": ("Comedic commentary: the narrator reacts out loud like a friend watching beside the viewer: roasts a dumb decision, cheers a hero's ridiculous luck, groans at a cliche, pokes at power-scaling or plot convenience, calls the villain names in mock-polite or bleeped language (never a real slur, never aimed at a group). Punchline last, one short sentence, in a fresh style each time."),
         "delivery": Delivery(1.06),
     },
 }
@@ -74,9 +84,10 @@ def normalize(tone: str | None) -> str | None:
 
 def style_instruction(tone: str | None) -> str:
     """The prompt text that sets the narration's voice for `tone`."""
-    return (TONES[normalize(tone) or DEFAULT_TONE]["style"] +
-            " The tone changes only how things are said: it adds no events, exaggerates nothing and makes "
-            "the narration neither longer nor shorter.")
+    chosen = TONES[normalize(tone) or DEFAULT_TONE]
+    return (chosen["style"] + "\n\n" + COMMENTARY_RULE + " " + chosen["commentary"] +
+            " The tone changes only how things are said: it adds no events and exaggerates nothing, and the "
+            "commentary lives inside a block's word count, so the narration stays the same length.")
 
 
 NEUTRAL = Delivery(1.0)

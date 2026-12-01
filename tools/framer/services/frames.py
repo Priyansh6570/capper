@@ -5,6 +5,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
 
+import fx
 import pacing
 import projects
 from atomic_io import atomic_write_json, clear_directory
@@ -139,6 +140,7 @@ def export_chapter(chapter_id: str, entries: list[dict], slug: str | None, ch_no
         duration_s = float(entry.get("duration_s") or 4.0)
         mode = "together" if entry.get("mode") == "together" else "sequence"
         pace = entry.get("pace") if entry.get("pace") in pacing.PACES else None
+        scene_fx = fx.normalize(entry.get("fx"))
 
         out_frames = []
         for j, fr in enumerate(frames):
@@ -159,6 +161,7 @@ def export_chapter(chapter_id: str, entries: list[dict], slug: str | None, ch_no
             "text": line_text,
             "duration_s": duration_s,
             "pace": pace,
+            **({"fx": scene_fx} if scene_fx else {}),
             "mode": mode,
             "frames": out_frames,
         })

@@ -35,6 +35,8 @@ import re
 import shutil
 import tempfile
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -44,6 +46,7 @@ import app_settings
 import claude_cli
 import config
 import quality
+import fx as fx_module
 import tones
 from config import OUTPUT_DIR, PROJECTS_DIR, WORK_DIR
 from stages import tts_kokoro
@@ -258,6 +261,10 @@ def default_settings() -> dict:
         # Text in frames is never blurred unless this is switched on; it then lets the editor's
         # manual blur regions reach the exported frames.
         "framing": {"blur_text": False},
+        # Scene effects (fx.py): weather, flashes and fight sounds the video shows where the script tags them.
+        # opacity scales every effect's picture; volume is the effects' level against the narration; `disabled`
+        # lists effect keys switched off for this project.
+        "fx": {"enabled": True, "sound": True, "volume": 0.5, "opacity": 1.0, "disabled": []},
         # Output size preset for the render, one of s7_assemble.QUALITY.
         "video": {"quality": DEFAULT_QUALITY, "layout": "frame"},
         # Intro/outro joined onto MERGED videos only (see branding.py). `file`
@@ -349,47 +356,101 @@ def _chapter_state_path(slug: str, n) -> Path:
 
 _STATES_CACHE: dict[str, tuple[float, dict]] = {}
 _STATES_REFRESHING: set[str] = set()
-_STATES_TTL = 30.0  # seconds; file reads are slow on this disk (~4ms each), so a project load was 1s+
+_STATES_TTL = 30.0  # seconds between background re-reads of a project's chapter files
+_STATES_READERS = 16  # opening a file on Drive costs ~0.3s of latency, not bandwidth, so read many at once
+_STATES_GUARD = threading.Lock()
+
+
+def _states_disk_path(slug: str) -> Path:
+    """A copy of the chapter states on this PC's own disk, so starting the app never waits on Drive."""
+    return PROJECTS_DIR / ".state_cache" / f"{slug}.json"
+
+
+def _states_key(slug: str) -> str:
+    """The cache key: the slug plus where its folder is, so moving a project (or a test reusing a slug) never
+    serves another folder's states."""
+    return f"{slug}|{os.path.normcase(str(project_dir(slug)))}"
+
+
+def _load_states_disk(slug: str) -> Optional[dict[int, dict]]:
+    try:
+        raw = json.loads(_states_disk_path(slug).read_text(encoding="utf-8"))
+        if raw.get("key") != _states_key(slug):
+            return None
+        return {int(k): v for k, v in raw["states"].items()}
+    except (OSError, ValueError, AttributeError, KeyError):
+        return None
+
+
+def _save_states_disk(slug: str, states: dict[int, dict]) -> None:
+    try:
+        path = _states_disk_path(slug)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps({"key": _states_key(slug), "states": {str(k): v for k, v in states.items()}}),
+                       encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass   # only a cache
+
+
+def _refresh_states(slug: str) -> None:
+    try:
+        states = _read_stored_states(slug)
+        with _STATES_GUARD:
+            _STATES_CACHE[_states_key(slug)] = (time.monotonic(), states)
+        _save_states_disk(slug, states)
+    except Exception:  # noqa: BLE001 - keep serving the stale copy
+        pass
+    finally:
+        _STATES_REFRESHING.discard(_states_key(slug))
+
+
+def _refresh_states_later(slug: str) -> None:
+    with _STATES_GUARD:
+        if _states_key(slug) in _STATES_REFRESHING:
+            return
+        _STATES_REFRESHING.add(_states_key(slug))
+    threading.Thread(target=_refresh_states, args=(slug,), daemon=True).start()
 
 
 def _stored_states(slug: str) -> dict[int, dict]:
-    """The state of every chapter that has a chapter.json, keyed by chapter number. Cached; once the entry is
-    older than _STATES_TTL the stale copy is still returned at once and a background thread refreshes it, so a
-    page never waits ~10s for ~1200 slow file reads. Only the very first read of a project blocks.
-    save_chapter drops the entry, so only writes by another process can be a little stale."""
+    """The state of every chapter that has a chapter.json, keyed by chapter number. Never waits on Drive once
+    the project has been read before: the copy in memory (or, after a restart, the one saved on this PC's disk)
+    is returned at once and a background thread refreshes it when it is older than _STATES_TTL. Only the very
+    first read of a project ever blocks. save_chapter updates the cache in place."""
     import copy
-    import threading
-    import time as _t
-    hit = _STATES_CACHE.get(slug)
+    hit = _STATES_CACHE.get(_states_key(slug))
+    if hit is None:
+        disk = _load_states_disk(slug)
+        if disk is not None:
+            hit = (0.0, disk)          # stale on purpose: the refresh below corrects it
+            _STATES_CACHE[_states_key(slug)] = hit
     if hit:
-        if _t.monotonic() - hit[0] >= _STATES_TTL and slug not in _STATES_REFRESHING:
-            _STATES_REFRESHING.add(slug)
-
-            def _refresh() -> None:
-                try:
-                    _STATES_CACHE[slug] = (_t.monotonic(), _read_stored_states(slug))
-                except Exception:  # noqa: BLE001 - keep serving the stale copy
-                    pass
-                finally:
-                    _STATES_REFRESHING.discard(slug)
-            threading.Thread(target=_refresh, daemon=True).start()
+        if time.monotonic() - hit[0] >= _STATES_TTL:
+            _refresh_states_later(slug)
         return copy.deepcopy(hit[1])
     states = _read_stored_states(slug)
-    _STATES_CACHE[slug] = (_t.monotonic(), copy.deepcopy(states))
+    _STATES_CACHE[_states_key(slug)] = (time.monotonic(), copy.deepcopy(states))
+    _save_states_disk(slug, states)
     return states
 
 
 def _read_stored_states(slug: str) -> dict[int, dict]:
     root = project_dir(slug) / "chapters"
-    states = {}
-    for folder in root.iterdir() if root.is_dir() else []:
-        if not folder.name.isdigit() or not (folder / CHAPTER_FILE).is_file():
-            continue
+    try:
+        folders = [f for f in root.iterdir() if f.name.isdigit()] if root.is_dir() else []
+    except OSError:
+        folders = []
+
+    def read(folder: Path):
         try:
-            states[int(folder.name)] = read_json_with_backup_fallback(folder / CHAPTER_FILE)
+            return int(folder.name), read_json_with_backup_fallback(folder / CHAPTER_FILE)
         except (OSError, ValueError):
-            continue
-    return states
+            return None
+
+    with ThreadPoolExecutor(_STATES_READERS) as pool:
+        return dict(r for r in pool.map(read, folders) if r)
 
 
 def save_chapter(slug: str, ch: dict) -> None:
@@ -397,12 +458,15 @@ def save_chapter(slug: str, ch: dict) -> None:
     saving different chapters never write the same file."""
     state = {k: v for k, v in ch.items() if k not in ("n", "title")}
     path = _chapter_state_path(slug, ch["n"])
-    _STATES_CACHE.pop(slug, None)
     if state == _default_state() and not path.exists():
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write(path, json.dumps({"n": ch["n"], **state}, indent=2, ensure_ascii=False))
-    _STATES_CACHE.pop(slug, None)
+    with _STATES_GUARD:      # keep the cache current instead of dropping it (a re-read waits on Drive)
+        hit = _STATES_CACHE.get(_states_key(slug))
+        if hit:
+            hit[1][int(ch["n"])] = {"n": ch["n"], **state}
+            _save_states_disk(slug, hit[1])
 
 
 def _migrate_chapters(slug: str, data: dict) -> None:
@@ -831,6 +895,8 @@ def update_settings(slug: str, settings: dict) -> dict:
         anim["zoom"] = bool(anim.get("zoom"))
         anim["zoom_amount"] = max(1.0, min(1.08, float(anim.get("zoom_amount") or 1.06)))
         project["settings"]["framing"]["blur_text"] = bool(project["settings"]["framing"].get("blur_text"))
+        scene_fx = project["settings"]["fx"]
+        scene_fx.update(fx_module.settings_of({"fx": scene_fx}))
         if project["settings"]["video"].get("quality") not in QUALITY:
             project["settings"]["video"]["quality"] = DEFAULT_QUALITY
         if project["settings"]["video"].get("layout") not in ("frame", "cover"):
@@ -985,6 +1051,7 @@ def media_settings_snapshot(slug: str, n, project: Optional[dict] = None) -> dic
         # this key exists even for a project.json saved before this setting
         # existed, so stage 7 always gets a value, never a missing key.
         "animation": s["animation"],
+        "fx": s["fx"],
         "quality": s["video"]["quality"],
         "layout": s["video"]["layout"],
     }

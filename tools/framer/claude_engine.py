@@ -18,6 +18,7 @@ import json
 import math
 import re
 import subprocess
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -27,6 +28,7 @@ from PIL import Image
 import bubbles
 import claude_cli
 import frame_crop
+import fx
 import pacing
 import panel_inputs
 import panel_split
@@ -114,6 +116,7 @@ NARRATION_SCHEMA = {
         "properties": {
             "narration": {"type": "string"},
             "pace": {"type": "string", "enum": list(pacing.PACES)},
+            "fx": {"type": "string", "enum": [fx.NONE, *fx.PHASE_ONE]},
             "mode": {"type": "string", "enum": ["sequence", "together"]},
             "frames": {"type": "array", "items": {
                 "type": "object", "required": ["panel_id", "subject", "flop"],
@@ -130,12 +133,25 @@ def load_memory(path: Path) -> dict:
     return {"chapters": memory.get("chapters", {}), "characters": _without_ads(memory.get("characters", {}))}
 
 
+_MEMORY_LOCK = threading.Lock()
+
+
+def _save_memory(path: Path, ch_no: int, breakdown: dict) -> None:
+    """Adds this chapter to the story memory on disk. Several chapters may finish at once, so the file is read again
+    under a lock and only this chapter's summary and characters are merged in: nobody else's are overwritten."""
+    with _MEMORY_LOCK:
+        memory = load_memory(path)
+        memory["chapters"][str(ch_no)] = breakdown["chapter_summary"]
+        memory["characters"].update(_without_ads({c["name"]: c["description"] for c in breakdown["characters"]}))
+        atomic_write_json(path, memory)
+
+
 def _without_ads(characters: dict) -> dict:
     """The character sheet minus entries that only came from promotional art (an earlier run may have kept some)."""
     return {name: text for name, text in characters.items() if not AD_WORDS.search(f"{name} {text}")}
 
 
-RECENT_CHAPTERS = 15   # earlier chapters' summaries sent in full; older ones are left out to keep every call small
+RECENT_CHAPTERS = 7   # earlier chapters' summaries sent in full; older ones are left out to keep every call small
 
 
 def _recent_summaries(memory: dict, ch_no: int) -> list[tuple[int, str]]:
@@ -383,6 +399,7 @@ def _narration_prompt(memory: dict, ch_no: int, brief: str, breakdown: dict, sty
         "sentence. \"excited\" is for joy, triumph, hype and cheering, \"angry\" for rage and shouting. Pick "
         "the pace that matches the feeling of the block, not just the plot event, and use \"calm\" when "
         "nothing stands out; a quiet or sad scene is \"sad\" or \"calm\", never \"excited\".\n"
+        + fx.prompt_rules() +
         "- Narrate events and their meaning, never what is visible in a panel. If an object's identity is "
         "unclear, call it what the dialogue calls it, or leave it unnamed.\n"
         "- `frames`: one to three frames that best show the moment, strongest first, each a candidate panel "
@@ -474,6 +491,7 @@ def _finish_blocks(raw: list[dict], panels: dict[str, Panel], breakdown: dict, m
                 frames.append(frame)
         blocks.append({"narration": narration, "duration_s": round(seconds, 1),
                        "pace": block["pace"] if block["pace"] in pacing.PACES else pacing.DEFAULT_PACE,
+                       "fx": fx.normalize(block.get("fx")),
                        "mode": "together" if together and len(frames) > 1 else "sequence", "frames": frames})
     return blocks
 
@@ -544,7 +562,7 @@ def run_chapter(*, panels: list[Panel], work_dir: Path, state_path: Path, memory
     if state.get("memory_applied") or state.get("mode", quality.FULL) != mode:
         state = {}
     state["mode"] = mode
-    memory = load_memory(memory_path)
+    memory = load_memory(memory_path)   # chapters running at the same time save theirs as they finish: see _save_memory
 
     dropped = [p.id for p in panels if panel_split.near_uniform(p.crop)]
     sent = [p for p in panels if p.id not in dropped]
@@ -602,7 +620,7 @@ def run_chapter(*, panels: list[Panel], work_dir: Path, state_path: Path, memory
         blocks = _write_narration(
             lambda prompt: call(2, [{"type": "text", "text": prompt}], NARRATION_SCHEMA, models["narration"],
                                 usage, "cover", list(by_id)),
-            on_event, memory=memory, ch_no=ch_no, brief=brief, breakdown=state["breakdown"], style=style,
+            on_event, memory=load_memory(memory_path), ch_no=ch_no, brief=brief, breakdown=state["breakdown"], style=style,
             panels={p.id: p for p in sent}, min_frame_s=min_frame_s, chars_per_sec=chars_per_sec, mode=mode)
         state["narration"] = {"blocks": blocks, "saved_at": _now()}
         passes = {**state["usage"], "pass2": usage}
@@ -611,9 +629,7 @@ def run_chapter(*, panels: list[Panel], work_dir: Path, state_path: Path, memory
 
     on_event({"type": "step", "pass": None, "label": "Updating the story so far"})
     breakdown = state["breakdown"]
-    memory["chapters"][str(ch_no)] = breakdown["chapter_summary"]
-    memory["characters"].update(_without_ads({c["name"]: c["description"] for c in breakdown["characters"]}))
-    atomic_write_json(memory_path, memory)
+    _save_memory(memory_path, ch_no, breakdown)
     state["memory_applied"] = True
     atomic_write_json(state_path, state)
     return state["narration"]

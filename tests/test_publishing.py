@@ -799,30 +799,51 @@ class TestMerging(Publishing):
             touch(projects.chapter_video_path(self.slug, n), b"video")
 
     def info(self, width: int = 1920) -> dict:
-        return {"video": {"width": width, "height": 1080, "codec_name": "h264"}, "audio": {"codec_name": "aac", "sample_rate": "48000"}}
+        return {"video": {"width": width, "height": 1080, "codec_name": "h264", "pix_fmt": "yuv420p", "r_frame_rate": "24/1"},
+                "audio": {"codec_name": "aac", "sample_rate": "48000", "channels": 1}, "duration": 5.0, "video_duration": 5.0}
 
     def run_merge(self, chapters: list[int], infos: list[dict], returncode: int = 0) -> str:
-        def fake_run(cmd, **kwargs):
-            Path(cmd[-1]).write_bytes(b"merged")
-            self.commands.append(cmd)
-            return mock.Mock(returncode=returncode, stderr="boom")
+        outer = self
+
+        class FakeProc:
+            def __init__(self, cmd, **kwargs):
+                outer.commands.append(cmd)
+                self.returncode = returncode
+                if not returncode:
+                    Path(cmd[-1]).write_bytes(b"merged")
+                self.stdout = iter(["boom"] if returncode else [])
+
+            def communicate(self):
+                return ("boom", None)
+
+            def wait(self):
+                return self.returncode
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                pass
 
         self.commands: list[list[str]] = []
-        with mock.patch.object(merging.branding, "probe", side_effect=infos), \
-                mock.patch.object(merging.subprocess, "run", side_effect=fake_run):
+        with mock.patch.object(merging.branding, "probe", side_effect=infos),                 mock.patch.object(merging.gpu, "nvenc_works", return_value=False),                 mock.patch.object(merging.subprocess, "Popen", FakeProc):
             return merging.merge_videos(self.slug, chapters)
 
     def test_chapters_with_matching_videos_are_joined_by_copying(self):
         self.finish_chapters(3, 4)
         name = self.run_merge([3, 4], [self.info(), self.info()])
-        self.assertRegex(name, r"^merged_\d{8}-\d{6}_ch3-4\.mp4$")
+        self.assertRegex(name, r"^merged_\d{8}-\d{6}_ch3to4\.mp4$")
+        self.assertEqual(len(self.commands), 1)
         self.assertIn("copy", self.commands[0])
         self.assertTrue((projects.merged_dir(self.slug) / name).is_file())
 
-    def test_videos_that_differ_are_normalised_first(self):
+    def test_a_chapter_in_another_format_is_re_encoded_alone_then_everything_is_copied(self):
         self.finish_chapters(3, 4)
         self.run_merge([3, 4], [self.info(), self.info(1280)])
-        self.assertIn("-filter_complex", self.commands[0])
+        self.assertEqual(len(self.commands), 2)
+        self.assertIn("-vf", self.commands[0])
+        self.assertIn("1920:1080", " ".join(self.commands[0]))
+        self.assertIn("copy", self.commands[1])
 
     def test_a_chapter_without_a_video_is_refused(self):
         self.finish_chapters(3)
@@ -833,7 +854,7 @@ class TestMerging(Publishing):
 
     def test_a_failing_ffmpeg_is_reported(self):
         self.finish_chapters(3, 4)
-        with self.assertRaisesRegex(RuntimeError, "boom"):
+        with self.assertRaises(RuntimeError):
             self.run_merge([3, 4], [self.info(), self.info()], returncode=1)
 
     def test_two_merges_of_a_project_do_not_run_at_once(self):
@@ -859,27 +880,14 @@ class TestAutoPublish(Publishing):
     def test_finished_chapters_are_merged_and_queued_for_approval(self):
         self.disable_intro_outro()
         autopublish.publish(self.slug, [1, 2])
-        self.mocks["merge"].assert_called_once_with(self.slug, [1, 2])
+        self.mocks["merge"].assert_called_once_with(self.slug, [1, 2], intro_outro=True)
         self.mocks["queue"].assert_called_once_with(self.slug, "merged_x_ch1-2.mp4")
         self.assertEqual(self.notices, [])
 
-    def test_the_intro_and_outro_are_added_before_queueing_when_the_project_wants_them(self):
-        def finish(job):
-            job.status = "done"
-
-        with mock.patch.object(autopublish, "_enqueue", side_effect=finish) as enqueued:
-            autopublish.publish(self.slug, [1, 2])
-        self.assertEqual(enqueued.call_args.args[0].what, "brand")
+    def test_the_intro_and_outro_are_built_into_the_merge(self):
+        autopublish.publish(self.slug, [1, 2])
+        self.mocks["merge"].assert_called_once_with(self.slug, [1, 2], intro_outro=True)
         self.mocks["queue"].assert_called_once()
-
-    def test_a_failed_intro_and_outro_render_stops_the_queueing_and_says_so(self):
-        def fail(job):
-            job.status, job.message = "failed", "no clip"
-
-        with mock.patch.object(autopublish, "_enqueue", side_effect=fail):
-            autopublish.publish(self.slug, [1, 2])
-        self.mocks["queue"].assert_not_called()
-        self.assertIn("no clip", self.notices[0])
 
     def test_a_project_without_a_channel_is_told_about_not_merged(self):
         projects.update_settings(self.slug, {"youtube": {"channel": None}})

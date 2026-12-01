@@ -3352,6 +3352,7 @@ function mergedCardHtml(m) {
       <div class="mtop">
         <b>Chapters ${m.chapters.join(', ') || '?'}</b><span class="mmeta">${meta}</span>
         <div class="macts">
+          <a class="btnlink" href="${m.url}" download="${m.name}" title="Download this merged video">${ic('download', 14)}<span>Download</span></a>
           <button class="small ghost mergeQueue" data-icon="upload" data-ic-size="13" title="Add to the YouTube upload queue (waits for your approval)"><span>Queue for YouTube</span></button>
           <button class="small ghost mergeFolder" data-icon="folder" data-ic-size="13"><span>Open folder</span></button>
           <button class="small ghost danger mergeDelete" data-icon="trash" data-ic-size="13"><span>Delete</span></button>
@@ -4471,9 +4472,9 @@ function startMerge() {
   mergeLines.length = 0; mergeDone = false;
   $('mergeStatus').textContent = ''; $('mergeResult').innerHTML = '';
   setMergeBusy(true); setMergeBar(0, true);
-  appendMergeLog(`Requesting merge of chapters ${chapters.join(', ')}${$('mergeCtaAfter').value ? ` with the call-to-action video after chapter ${$('mergeCtaAfter').value}` : ''}${$('mergeClosure').checked ? ' and the closure video at the end' : ''}…`);
+  appendMergeLog(`Requesting merge of chapters ${chapters.join(', ')}${$('mergeCtaAfter').value ? ` with the call-to-action video after chapter ${$('mergeCtaAfter').value}` : ''}${$('mergeClosure').checked ? ' and the closure video at the end' : ''}${$('mergeIntroOutro').checked ? ', with intro and outro' : ''}…`);
 
-  const url = `/api/projects/${encodeURIComponent(CURRENT_PROJECT.slug)}/merge_stream?chapters=${chapters.join(',')}${$('mergeCtaAfter').value ? `&cta_after=${$('mergeCtaAfter').value}` : ''}${$('mergeClosure').checked ? '&closure=1' : ''}`;
+  const url = `/api/projects/${encodeURIComponent(CURRENT_PROJECT.slug)}/merge_stream?chapters=${chapters.join(',')}${$('mergeCtaAfter').value ? `&cta_after=${$('mergeCtaAfter').value}` : ''}${$('mergeClosure').checked ? '&closure=1' : ''}${$('mergeIntroOutro').checked ? '&intro_outro=1' : ''}`;
   mergeES = new EventSource(url);
   mergeES.onmessage = e => { try { handleMergeEvent(JSON.parse(e.data)); } catch (_) {} };
   mergeES.onerror = () => {

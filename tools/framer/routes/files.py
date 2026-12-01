@@ -8,6 +8,8 @@ from pathlib import Path
 
 from flask import Blueprint, jsonify, request, send_from_directory
 
+import app_settings
+import projects
 from config import OUTPUT_DIR, PROJECTS_DIR, WORK_DIR, chapter_output_dir
 from services.common import is_under, sanitize_chapter
 
@@ -34,9 +36,11 @@ def open_folder():
     if not raw:
         return jsonify(error="path required"), 400
     p = Path(raw).resolve()
-    allowed_roots = (WORK_DIR.resolve(), OUTPUT_DIR.resolve(), PROJECTS_DIR.resolve())
+    # also the project folders kept somewhere else (the shared Google Drive folder, a project pointed elsewhere)
+    allowed_roots = (WORK_DIR.resolve(), OUTPUT_DIR.resolve(), *(r.resolve() for r in projects._roots()),
+                     *(f.resolve() for f in app_settings.project_folders().values()))
     if not any(is_under(p, root) for root in allowed_roots):
-        return jsonify(error="Refusing to open a path outside work/, output/, or projects/."), 400
+        return jsonify(error="Refusing to open a path outside work/, output/, or a project folder."), 400
     if not p.is_dir():
         return jsonify(error=f"No such folder: {p}"), 404
     try:

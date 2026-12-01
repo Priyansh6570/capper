@@ -35,7 +35,9 @@ LANE_STAGES = ("download", "stitch", "script", "export", "audio", "video")
 SHORTS_STAGES = ("shorts_find", "shorts_render")
 # Chapters a step works on at once. Download and stitch use no GPU and little Claude/CPU time per chapter, so a few
 # run side by side; every other step shares the GPU, the CLI or ffmpeg and stays at one.
-LANE_WORKERS = {"download": 3, "stitch": 2}
+# Script chapters run side by side too: the time is spent waiting on Claude's servers, not on this PC. Each chapter then
+# misses the summaries of the chapters running beside it (see claude_engine.RECENT_CHAPTERS), so keep this modest.
+LANE_WORKERS = {"download": 3, "stitch": 2, "script": 3}
 REVIEW = "review"
 ACTIVE_STATES = ("queued", "running", "waiting")
 LOG_LINES = 3000
@@ -492,7 +494,7 @@ class Batch:
         step = self._step_estimates()
         lane_free = {stage: [now] * LANE_WORKERS.get(stage, 1) for stage in self.env.stages}   # per worker
         if self.hold:
-            lane_free["script"] = [self.hold["resume_at"]]
+            lane_free["script"] = [self.hold["resume_at"]] * LANE_WORKERS["script"]
         finish = {}
         for chapter in self.chapters:
             if chapter["state"] not in ACTIVE_STATES:

@@ -9,6 +9,7 @@ from flask import Blueprint, jsonify, request
 import branding
 import chapter_backup
 import projects
+from services import auto_backup
 from services.project_ops import stream_task
 
 bp = Blueprint("backup", __name__)
@@ -118,3 +119,16 @@ def api_backup_restore(slug, n):
     except chapter_backup.BackupUnavailable as e:
         return jsonify(error=str(e)), 503
     return jsonify(ok=True, restored=restored)
+
+
+@bp.get("/api/auto_backup")
+def api_auto_backup():
+    """The background backup's state: {enabled, running, current, last_pass, freed_bytes, chapters_done, error}."""
+    return jsonify({**auto_backup.STATE, "enabled": auto_backup.enabled()})
+
+
+@bp.post("/api/auto_backup")
+def api_auto_backup_set():
+    data = request.get_json(silent=True) or {}
+    auto_backup.set_enabled(bool(data.get("enabled")))
+    return jsonify({**auto_backup.STATE, "enabled": auto_backup.enabled()})

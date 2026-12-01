@@ -551,3 +551,68 @@ Run: `.venv\Scripts\python.exe -m unittest discover -s tests -t .`
 - Cause of repeated quote/track: services/batching.py amv_offset counted only shorts already in the upload queue, so shorts rendered but not queued all started from the same rotation spot (offset 33 -> same quote #3 and track). Now it also counts this project's rendered-but-unqueued shorts (reads chapters/*/output/shorts/shorts.json). Needs app restart.
 - Re-rendered ch138 short with offset 34 (quote "The higher you climb...", track xcool); old render kept in chapters/138/output/shorts_same_quote_backup/. ch136 keeps "Those who stand beside me..." + sub_clair-phonk-hard.
 - Queued both for upload via publishing.enqueue.shorts_of_chapter (slots 12:00 and 13:24 UTC). ch139 has a partial short_01.mp4 from the cancelled render (no shorts.json): safe to delete.
+
+## 2026-11-28 - app stuck "loading" on Drive projects; script generation slow
+- Cause: projects.py read every chapter.json (~1200, ~0.34s each to open on Drive) one at a time; list_projects took many minutes on a cold start, and save_chapter (set_status, record_script_mode, ...) dropped the cache so the next projects.load() re-read ~170 Drive files (~60s) - this stalled script runs and the UI.
+- Fix (tools/framer/projects.py only): chapter states are cached on this PC's disk (projects/.state_cache/<slug>.json, git-ignored) and served at once at startup, refreshed in a background thread; reads are done 16 at a time; save_chapter updates the cache in place instead of dropping it. Cold read of all projects 26s (was minutes), restart ~1s. Cache already seeded.
+- Restart the app to apply. Drive for desktop's own upload/sync activity is outside the app: if it still churns, set Drive to pause syncing while working, or "Mirror" only the needed folders.
+
+## 2026-11-28 - iron-blooded-sword-hound not loading; all projects to Balanced
+- Cause: C: had 0.3 GB free (Google Drive's G: shares it), so saving chapter state failed ("No space left on device") and /api/projects/<slug> errored. Ran `pip cache purge` (freed 1.5 GB). C: still has ~3 GB free: free more (Temp 5 GB, .cache 16 GB, Downloads 7 GB) so it doesn't recur.
+- Set settings.claude.quality = balanced in every project (was full in 6: iron-blooded-sword-hound, academy-s-undercover-professor, disastrous-necromancer, shadow-slave, t); no chapter had its own override.
+
+## 2026-11-28 - C: drive cleanup
+- Freed ~26.7 GB on C: (now ~38 GB free): old duplicate HF models in ~/.cache/huggingface (parler, flan-t5, kokoro, chatterbox, chatterbox-turbo; the app uses D:\hf_cache), ~/tts_bakeoff envs, npm/Yarn caches, CrashDumps, ms-playwright, Brave cache, Temp. Downloads untouched, whisper/pyannote models kept.
+
+## 2026-11-28 - no progress shown for the final merge
+- Cause: services/jobs.py jobs_with_eta: a running script job with no ETA yet made ahead_s None, so the next queued job raised TypeError and /api/jobs returned 500 -> no job progress in the UI at all. Now `eta_s or 0.0`. Restart the app (or it applies on next restart) to take effect.
+- Merge itself: merged_20261128-121320_cta64_ch48to94.mp4 (2.2 GB) was written 17:44 in the project's merged/ folder.
+
+## 2026-11-29 - parallel script lane (5 workers), 5-chapter context
+- batch.py: LANE_WORKERS gets "script": 5 (hold estimate follows).
+- services/jobs.py: "claude" hardware lock is now a BoundedSemaphore(CLAUDE_SLOTS=5).
+- claude_engine.py: RECENT_CHAPTERS 15 -> 5; story memory saved via locked read-merge-write (_save_memory); pass 2 re-reads memory so it sees chapters finished meanwhile. Character sheet unchanged.
+- Restart the app/batch to apply. Watch tokens/s in projects/<slug>/script_usage.jsonl; lower the numbers if calls slow sharply.
+
+## 2026-11-29 - Fast local merge of Magic Emperor ch101-200 (CTA after ch150, intro/outro)
+- The app's merge (single filter_complex libx264 re-encode) would have taken ~3h, so it was stopped.
+- Replaced by a manual stream-copy join: ch164-200 (720p) re-encoded to 1080p24 with h264_nvenc (3 parallel), ch101 audio faded in 2s (video copied), then ffmpeg concat -c copy with the cached branding clips in projects/magic-emperor/cache/branding (intro, 1s gap, CTA, outro).
+- Output: projects/magic-emperor/merged_local/magic-emperor_ch101-200_cta150_branded.mp4 (3.3 GB, 8:56:08). Not copied to G Drive; deleted the aborted partial merge there.
+- Temp files in projects/magic-emperor/fastmerge/ can be deleted. Idea for later: make branding/merge use this copy-join path when only some chapters differ in resolution.
+
+## 2026-11-30 - 3 script workers, 7-chapter context, one-pass merge with intro/outro, auto backup, commentary
+- Script lane 5 -> 3 (batch.LANE_WORKERS["script"], services/jobs.CLAUDE_SLOTS); claude_engine.RECENT_CHAPTERS 5 -> 7.
+- Merge (services/merging.py, routes/merge.py, autopublish, tray_launcher, static/js/app.js, index.html): the Magic Emperor fast path is now the app's. Chapters whose size/codec/fps/audio differ from the biggest one are re-encoded one by one (h264_nvenc, 3 at a time; libx264 veryfast without a GPU) into cache/merge_tmp, then everything (intro, 1s gap, chapters, CTA, closure, gap, outro) is joined by `-c copy`. First chapter's audio fades in 2s after the intro. New "Add intro & outro" toggle (default on) in the merge card -> `&intro_outro=1`; merges with it have `_io` in the file name and need no "Render final". Telegram/autopublish merges now build the intro/outro in directly (no separate brand job). Old "Render final" still works for older merges. Tests in test_cta/test_publishing/test_planner updated; real-ffmpeg smoke test passed (720p+1080p+intro, 13.0s).
+- Auto backup (new services/auto_backup.py, started in app.start_background; app_settings.auto_backup, default on): every 5 min (first pass 90s after start) offloads "complete" chapters of Drive projects (chapter_backup.offload: copy to Drive, verify by size, then delete local). Skips chapters in a running batch/shorts batch/job, projects being merged, and chapters whose video is < 10 min old. Runs beside pipelines. GET/POST /api/auto_backup shows state / {enabled} toggles it. Restart the app to apply everything.
+- Commentary (tones.py): every tone has its own `commentary` text + shared COMMENTARY_RULE (about one own-voice line per 3-4 blocks, inside the block's word count, never new plot facts). Comedic = roasts/puns/bleeped swearing, no real slurs. Applies to scripts made from now on.
+- Pre-existing unrelated test failures: tests.test_planner.Shorts (auto_make default), test_publishing TestWorker.test_a_short_waits_for_its_slot, test_shorts job command (job.amv).
+
+## 2026-11-30 - auto backup limited to script/frames/video of rendered chapters
+- services/auto_backup.py: only kinds script+mappings, frames and video are backed up (frames/video then cleared from this PC once verified in Drive; script stays). Only chapters whose video is rendered (local recap.mp4 or already cleared) are touched, so script-only chapters are never backed up or cleared. Merged videos, audio, pages, shorts frames, PDFs are left alone. Works on pre-existing data: each pass compares local files with Drive by size and copies what is missing.
+- Read-only check of current data: magic-emperor 199 chapters pending (video 100, frames 100, script 198), nano-machine 85, count-s-youngest-son 1; others already in Drive. Restart the app to start it (first pass ~90s after launch).
+
+## 2026-11-30 - scene effects, phase one (weather / impacts / fight sounds)
+- New fx.py (vocabulary + planner: kinds rain, snow, thunder, explosion, sword_fight, fist_fight, embers, fog, qi_aura; max 5 s per effect, ambient >=55 s apart and ~1/min cap, impacts >=14 s apart, none in the first 8 s; per-project switches), stages/fx_visuals.py (procedural light-on-black clips, cached in cache/fx/, run `python -m stages.fx_visuals` to pre-draw), assets/fx/sfx/README.txt (the sound-file names to drop in).
+- Script: Claude tags each block with `fx` (claude_engine schema + prompt rules, ~1 block in 8 at most, only when the scene shows it). Flows block -> editor_state lines -> batching export entries -> frames.export -> mapping.json line `fx`. Only newly written scripts carry tags (old chapters have none, so they render as before).
+- s7_assemble.py: after the finished picture/sound, each effect works on a trimmed copy of its seconds (screen blend at the kind's opacity x settings.fx.opacity; thunder/explosion also flash + camera-shake crop) laid back with overlay enable; sounds are cut/faded/delayed and amix'ed (limiter). Failure to draw an effect only skips it. s7 `prepare_render(effects=True)` default; shorts/CTA get no tags unless their mapping lines carry `fx`.
+- Settings: project settings.fx {enabled, sound, volume 0.5, opacity 1.0, disabled[]} -> media_settings.json "fx". No UI yet.
+- Tested: tests/test_fx.py (14), and a real 70 s synthetic render (thunder/sword/rain/explosion): frames checked visually, sounds measured in the mix.
+- Phase two (not done): underwater ripples, sun rays, pink petals.
+
+## 2026-11-30 - effect sounds prepared, effect renderer made fast, real-chapter tests
+- tools/prepare_sfx.py: effects/SFX (raw) -> assets/fx/sfx (trimmed, levelled wav). One-shots start at the hit (thunder/explosion keep a short lead-in), capped (thunder 4.5s, explosion 4s, sword 1.2s, punch 1s), peak-levelled; beds (rain/wind/fire/qi) cut to the steadiest 8 s (qi: strongest), RMS-levelled; thunder_4 skipped (identical to thunder_1). Re-run `python tools/prepare_sfx.py [name]` after adding files. fx.ONE_SHOT_S 3.5 -> 4.5.
+- s7_assemble._fx_filters rewritten: first version overlaid the effect clip on the whole video, which made ffmpeg hold every frame before the clip in RAM (9-15 GB, 0.4x realtime, "Cannot allocate memory"). Now each effect splits the video into before/during/after (trim), blends only the middle (effect clip read by `movie` so it is decoded on demand) and concat's them: 175 s test clip renders in 44 s with effects vs 42 s without.
+- Test clips (keyword-tagged, not Claude-tagged) in effects/tests/: test1_mount-hua-sect_ch106, test2_nano-machine_ch109, test3_big-villains_ch7 (effects/render_tests.py makes them; `NOFX=1` for a no-effects baseline).
+
+## 2026-11-30 - fight sounds rarer and irregular
+- fx.py: sword/fist fights no longer play a fixed set of 3 hits. Each scene gets 1-3 hits (mostly 1-2) at uneven, scene-specific moments (deterministic per line); fights have their own cooldown (FIGHT_GAP_S 32 s) and only ~60% of the fights that pass it get sound (FIGHT_KEEP). Thunder/explosion cooldown (14 s) no longer counts fights. tests/test_fx.py updated (17 tests).
+- New sample: effects/tests/test1_v2_fewer-sword-hits_mount-hua-sect_ch106.mp4 (sword scenes 5 -> 3 in the same 3 minutes).
+
+## 2026-11-30 - handoff
+- Wrote HANDOFF.md (state of this session, open issues, not-done list), added the "Merge, auto backup, scene effects, tone commentary" section to CLAUDE.md, and a memory pointer.
+
+## 2026-11-30 - "Open file location" refused for Drive projects
+- routes/files.py /open_folder only allowed work/, output/, projects/, so merged/ on the Google Drive folder (G:\My Drive\RECAPPER\...) was refused. It now also allows every project folder (projects._roots() + app_settings.project_folders()); other paths are still refused. Restart the app to apply.
+
+## 2026-12-01 - Download button on merged videos
+- tools/framer/static/js/app.js: mergedCardHtml now has a Download link (same file as the player, `download` attribute) next to Queue for YouTube. Frontend only; hard-refresh the page to see it.

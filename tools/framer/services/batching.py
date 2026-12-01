@@ -52,7 +52,7 @@ THUMB_WIDTH = 480
 def _entries_from_state(state: dict) -> list[dict]:
     """Export entries for editor-state lines, as the editor's Export button builds them."""
     return [{"line_text": line["text"], "duration_s": line.get("duration_s") or 4, "mode": line.get("mode"),
-             "pace": line.get("pace"),
+             "pace": line.get("pace"), "fx": line.get("fx"),
              "frames": [{"bbox": f["bbox"], "flip": bool(f.get("flip")), "blur": f.get("blur") or []}
                         for f in line.get("frames", [])]} for line in state["lines"]]
 

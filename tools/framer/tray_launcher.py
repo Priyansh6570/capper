@@ -153,9 +153,10 @@ def _stop_active_processes() -> None:
     except Exception:  # noqa: BLE001 - quitting must never hang or crash
         pass
     try:
-        for proc in list(MERGE_JOBS.values()):
-            if proc is not None and proc.poll() is None:
-                proc.terminate()
+        for procs in list(MERGE_JOBS.values()):
+            for proc in list(procs or []):
+                if proc.poll() is None:
+                    proc.terminate()
     except Exception:  # noqa: BLE001
         pass
 
